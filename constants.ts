@@ -43,4 +43,4 @@ export const SURFACE_TENSION = 0.005;
 export const FOOD_COUNT = 40;
 export const FOOD_ENERGY = 600;
 export const FOOD_RADIUS = 15;
-export const BREAKING_THRESHOLD = 50.0; // Practically disabled to prevent tearing
+export const BREAKING_THRESHOLD = 50.0; // Practically disabled to prevent tearing, relying on hard constraints

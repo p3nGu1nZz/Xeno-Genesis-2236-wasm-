@@ -14,6 +14,7 @@ import { DEFAULT_CONFIG, EVOLUTION_INTERVAL } from './constants';
 import { ScanEye } from 'lucide-react';
 import { PhysicsEngine } from './services/physicsEngine';
 import { createRandomGenome } from './services/geneticAlgorithm';
+import { audioService } from './services/audioService';
 
 const App: React.FC = () => {
   // Application State
@@ -122,6 +123,10 @@ const App: React.FC = () => {
       
       // Perform evolution step
       const evolutionOccurred = engine.evolvePopulation(generation);
+      
+      if (evolutionOccurred) {
+          audioService.triggerEvolutionSound();
+      }
   
       // Always increment the cycle counter to reflect the passage of evolutionary epochs
       setGeneration(g => g + 1);
@@ -262,7 +267,6 @@ const App: React.FC = () => {
           // 1. If following a specific selected bot
           if (followingBotId) {
              targetBot = engine.bots.find(b => b.id === followingBotId && !b.isDead);
-             // If selected bot died, fall back to default behavior below
           }
           
           // 2. Default Behavior: Follow Leader of Group A (Natives)
@@ -278,18 +282,19 @@ const App: React.FC = () => {
           }
 
           if (targetBot) {
-             // Offset logic: Keep bot in the left ~35% of the screen
+             // Offset calculation to position the bot at the left 40% of the screen.
              // Screen Width = dimensions.width
-             // Center = 0.5 * width
-             // Target Visual Position = 0.35 * width
-             // Offset required from center = (0.5 - 0.35) * width = 0.15 * width
-             // Camera X (Center) = Bot X + (Offset / Zoom)
-             const offsetX = (dimensions.width * 0.15) / camera.zoom;
+             // Center = 0.5 * width (this is where camera points)
+             // Target Visual Position = 0.40 * width
+             // Offset required = (0.5 - 0.4) * width = 0.1 * width
+             // Camera X (World Center) = Bot X + (Offset in World Units)
+             const offsetWorldUnits = (dimensions.width * 0.1) / camera.zoom;
 
-             const targetCamX = targetBot.centerOfMass.x + offsetX;
+             const targetCamX = targetBot.centerOfMass.x + offsetWorldUnits;
              const targetCamY = targetBot.centerOfMass.y;
              
-             const lerp = 0.05; 
+             // Smooth lerp (0.08)
+             const lerp = 0.08; 
              
              setCamera(prev => ({
                  ...prev,
@@ -335,6 +340,7 @@ const App: React.FC = () => {
   const handleStart = () => {
     if (appState === 'TITLE') {
         initSimulation(config);
+        audioService.startAmbience(); // Start Audio
         setAppState('SIMULATION');
         setIsRunning(true);
     } else {
@@ -348,7 +354,6 @@ const App: React.FC = () => {
      
      const engine = engineRef.current;
      if (engine) {
-         // Analyze the currently followed bot if exists, else the top group
          const targetId = followingBotId || activeGenomeGroups[0]?.botId;
          
          if (targetId) {
@@ -389,7 +394,6 @@ const App: React.FC = () => {
                 isAnalyzing={isAnalyzing}
                 isCollapsed={isSidebarCollapsed}
                 onToggleCollapse={() => setSidebarCollapsed(!isSidebarCollapsed)}
-                // Single toggle for the new panel
                 showGenomePanel={showGenomePanel}
                 onToggleGenomePanel={() => setShowGenomePanel(!showGenomePanel)}
                 onToggleMomBot={() => setShowMomBotPanel(!showMomBotPanel)}
@@ -413,7 +417,6 @@ const App: React.FC = () => {
                     setShowSettings(false);
                 }}
                 onClose={() => {
-                    // Just close and resume, do NOT reset simulation
                     setShowSettings(false);
                     setIsRunning(true);
                 }}
@@ -437,7 +440,6 @@ const App: React.FC = () => {
               onClose={() => setShowGenomePanel(false)}
               onSelect={(botId) => {
                   setFollowingBotId(botId);
-                  // Ensure auto camera is on to engage follow logic
                   isAutoCameraRef.current = true;
               }}
           />

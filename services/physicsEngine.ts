@@ -28,8 +28,6 @@ function parseColorToRgb(colorStr: string): [number, number, number] {
 }
 
 // --- WASM / WebGPU Interface Helper ---
-// Flattens the object-oriented bot structure into a single Float32Array (Structure of Arrays)
-// Data Stride per particle: 8 floats -> [x, y, r, g, b, charge, irruption, size]
 export function flattenSimulationData(bots: Xenobot[], food: Food[]): Float32Array {
       let totalParticles = 0;
       for(const bot of bots) {
@@ -90,7 +88,6 @@ export class PhysicsEngine {
   food: Food[] = [];
   config: SimulationConfig;
   groundY: number;
-  private nextGroupId = 2; 
 
   constructor(config: SimulationConfig = DEFAULT_CONFIG) {
     this.config = config;
@@ -199,95 +196,41 @@ export class PhysicsEngine {
       }
     }
 
-    // 3. Prune Orphan Nodes (Ensure fully connected graph)
-    if (particles.length > 0) {
-        // Build adjacency
-        const adj: number[][] = Array(particles.length).fill(null).map(() => []);
-        springs.forEach(s => {
-            adj[s.p1].push(s.p2);
-            adj[s.p2].push(s.p1);
-        });
+    // 3. Initial Connectivity Check
+    const dummyBot: Xenobot = {
+        id: uid(),
+        genome,
+        particles,
+        springs,
+        centerOfMass: { x: startX, y: startY },
+        startPosition: { x: startX, y: startY },
+        isDead: false,
+        totalCharge: 0,
+        groupId: 0,
+        energy: INITIAL_YOLK_ENERGY,
+        age: 0,
+        heading: Math.random() * Math.PI * 2,
+        irruption: 0,
+        absorption: 0
+    };
+    
+    // Self-repair before returning
+    this.checkStructuralIntegrity(dummyBot);
 
-        // Find largest cluster using BFS
-        const visited = new Set<number>();
-        const clusters: number[][] = [];
-        
-        for (let i = 0; i < particles.length; i++) {
-            if (!visited.has(i)) {
-                const cluster: number[] = [];
-                const q = [i];
-                visited.add(i);
-                while (q.length) {
-                    const curr = q.shift()!;
-                    cluster.push(curr);
-                    for (const n of adj[curr]) {
-                        if (!visited.has(n)) {
-                            visited.add(n);
-                            q.push(n);
-                        }
-                    }
-                }
-                clusters.push(cluster);
-            }
-        }
-
-        // Keep only largest cluster
-        clusters.sort((a, b) => b.length - a.length);
-        const largestCluster = new Set(clusters[0]);
-
-        if (largestCluster.size < particles.length) {
-            const newParticles: Particle[] = [];
-            const oldToNew = new Map<number, number>();
-            
-            particles.forEach((p, idx) => {
-                if (largestCluster.has(idx)) {
-                    oldToNew.set(idx, newParticles.length);
-                    newParticles.push(p);
-                }
-            });
-
-            const newSprings: Spring[] = [];
-            springs.forEach(s => {
-                if (largestCluster.has(s.p1) && largestCluster.has(s.p2)) {
-                    s.p1 = oldToNew.get(s.p1)!;
-                    s.p2 = oldToNew.get(s.p2)!;
-                    newSprings.push(s);
-                }
-            });
-
-            particles = newParticles;
-            springs = newSprings;
-        }
-    }
-
+    // Color grouping logic
     const match = genome.color.match(/hsl\((\d+\.?\d*)/);
     const hue = match ? parseFloat(match[1]) : 0;
     const isGroupA = (hue > 150 && hue < 230); 
     const groupId = isGroupA ? 0 : 1;
+    dummyBot.groupId = groupId;
 
-    return {
-      id: uid(),
-      genome,
-      particles,
-      springs,
-      centerOfMass: { x: startX, y: startY },
-      startPosition: { x: startX, y: startY },
-      isDead: false,
-      totalCharge: 0,
-      groupId,
-      energy: INITIAL_YOLK_ENERGY,
-      age: 0,
-      heading: Math.random() * Math.PI * 2,
-      irruption: 0,
-      absorption: 0
-    };
+    return dummyBot;
   }
 
   evolvePopulation(currentGeneration: number): boolean {
       return false;
   }
   
-  // Instance method that delegates to the static helper
   getWebGPURenderData(): Float32Array {
       return flattenSimulationData(this.bots, this.food);
   }
@@ -320,7 +263,6 @@ export class PhysicsEngine {
         this.resolveCollisions(botCount);
     }
 
-    // New Bots Queue (from splitting)
     const newBots: Xenobot[] = [];
 
     for (let i = 0; i < botCount; i++) {
@@ -329,13 +271,10 @@ export class PhysicsEngine {
       
       this.updateBot(bot, time, dt, dtSq, fluidBaseFriction);
       
-      // Deliberate Mitosis Logic (Reproduction)
-      // When energy exceeds threshold, trigger split into two smaller bots
       if (bot.energy > MITOSIS_THRESHOLD) {
           this.triggerMitosis(bot);
       }
 
-      // Structural Integrity Check (Handles the actual splitting after trigger)
       const splitResult = this.checkStructuralIntegrity(bot);
       if (splitResult) {
           newBots.push(splitResult);
@@ -350,9 +289,8 @@ export class PhysicsEngine {
   }
 
   private triggerMitosis(bot: Xenobot) {
-      if (bot.particles.length < 6) return; // Too small to split
+      if (bot.particles.length < 6) return; 
 
-      // 1. Calculate Principal Axis (Line of separation)
       let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
       bot.particles.forEach(p => {
           if (p.pos.x < minX) minX = p.pos.x;
@@ -365,10 +303,8 @@ export class PhysicsEngine {
       const height = maxY - minY;
       const com = bot.centerOfMass;
 
-      // Determine split axis (perpendicular to longest dimension)
       const isHorizontalSplit = width > height;
 
-      // 2. Sever Springs crossing the axis
       for (let i = bot.springs.length - 1; i >= 0; i--) {
           const s = bot.springs[i];
           const p1 = bot.particles[s.p1];
@@ -376,12 +312,10 @@ export class PhysicsEngine {
 
           let shouldCut = false;
           if (isHorizontalSplit) {
-              // Cut vertically
               if ((p1.pos.x < com.x && p2.pos.x > com.x) || (p1.pos.x > com.x && p2.pos.x < com.x)) {
                   shouldCut = true;
               }
           } else {
-              // Cut horizontally
               if ((p1.pos.y < com.y && p2.pos.y > com.y) || (p1.pos.y > com.y && p2.pos.y < com.y)) {
                   shouldCut = true;
               }
@@ -392,27 +326,30 @@ export class PhysicsEngine {
           }
       }
 
-      // Reduce energy to pay for mitosis
       bot.energy -= 400; 
   }
   
-  // Returns a new bot if a split occurred, null otherwise
+  // Robust connectivity check that removes ANY disconnected nodes
   private checkStructuralIntegrity(bot: Xenobot): Xenobot | null {
-      // 1. REMOVED: Spring Breaking Check
-      // We no longer sever springs based on distance here. 
-      // Hard constraints in physics loop handle the visuals, and we want to keep the bot intact.
-      
-      // 2. Connected Components Analysis (BFS)
       const particles = bot.particles;
+      if (particles.length === 0) {
+          bot.isDead = true;
+          return null;
+      }
+
       const visited = new Set<number>();
       const clusters: number[][] = [];
 
+      // Build Adjacency Graph
       const adj: number[][] = Array(particles.length).fill(null).map(() => []);
       for(const s of bot.springs) {
-          adj[s.p1].push(s.p2);
-          adj[s.p2].push(s.p1);
+          if (s.p1 < particles.length && s.p2 < particles.length) {
+            adj[s.p1].push(s.p2);
+            adj[s.p2].push(s.p1);
+          }
       }
 
+      // Find Connected Components (BFS)
       for(let i = 0; i < particles.length; i++) {
           if(!visited.has(i)) {
               const cluster: number[] = [];
@@ -434,16 +371,15 @@ export class PhysicsEngine {
           }
       }
 
-      if (clusters.length <= 1) return null;
-
       clusters.sort((a, b) => b.length - a.length);
-      const mainClusterIndices = new Set(clusters[0]);
       
-      // Secondary cluster is potential offspring
-      const offspringCluster = clusters[1]; 
+      const mainCluster = clusters[0];
+      const mainClusterSet = new Set(mainCluster);
+
+      const offspringCluster = clusters.length > 1 ? clusters[1] : null;
       let newBot: Xenobot | null = null;
 
-      if (offspringCluster && offspringCluster.length >= 3) {
+      if (offspringCluster && offspringCluster.length >= 4) {
           const newBotParticles: Particle[] = [];
           const newBotSprings: Spring[] = [];
           const oldToNewIndexMap = new Map<number, number>();
@@ -463,11 +399,8 @@ export class PhysicsEngine {
               }
           }
 
-          // Mutation for offspring
           const newGenome = mutate(bot.genome);
           newGenome.id = uid();
-
-          const newGroupId = bot.groupId; 
 
           newBot = {
               id: uid(),
@@ -478,24 +411,23 @@ export class PhysicsEngine {
               startPosition: { x: 0, y: 0 },
               isDead: false,
               totalCharge: 0,
-              groupId: newGroupId, // Same family as parent
-              energy: bot.energy * 0.5, // Reduced energy
+              groupId: bot.groupId,
+              energy: bot.energy * 0.4, 
               age: 0, 
               heading: bot.heading + Math.PI + (Math.random() - 0.5), 
               irruption: 0,
               absorption: 0
           };
           
-          bot.energy *= 0.5; // Parent energy reduced
+          bot.energy *= 0.6; 
       }
 
-      // Prune parent bot to only contain the main cluster
       const keptParticles: Particle[] = [];
       const oldBotNewIndexMap = new Map<number, number>();
       
       let keptCount = 0;
       for(let i=0; i<bot.particles.length; i++) {
-          if (mainClusterIndices.has(i)) {
+          if (mainClusterSet.has(i)) {
               keptParticles.push(bot.particles[i]);
               oldBotNewIndexMap.set(i, keptCount);
               keptCount++;
@@ -513,16 +445,21 @@ export class PhysicsEngine {
       }
       bot.springs = validSprings;
 
+      if (bot.particles.length === 0) bot.isDead = true;
+
       return newBot;
   }
   
   smoothRenderPositions() {
-    const alpha = 0.1; // Reduced alpha for smoother interpolation
-    const snapThresholdSq = 100 * 100;
+    // Smoother interpolation using LERP
+    // We use a relatively low alpha to smooth out the physics timestep jitter
+    const alpha = 0.2; 
+    const snapThresholdSq = 50 * 50;
 
     for (const bot of this.bots) {
         if (bot.isDead) continue;
         for (const p of bot.particles) {
+            // Initial init check or NaN check
             if (!Number.isFinite(p.renderPos.x) || !Number.isFinite(p.renderPos.y)) {
                 p.renderPos.x = p.pos.x;
                 p.renderPos.y = p.pos.y;
@@ -533,12 +470,12 @@ export class PhysicsEngine {
             const dy = p.pos.y - p.renderPos.y;
             const distSq = dx*dx + dy*dy;
             
-            // Snap if distance is huge (teleport/initial spawn)
+            // If distance is too large (e.g. wrapping or teleporting), snap instantly
             if (distSq > snapThresholdSq) {
                 p.renderPos.x = p.pos.x;
                 p.renderPos.y = p.pos.y;
             } else {
-                // Continuous Lerp to smooth out jitter
+                // Lerp: renderPos = renderPos + (target - renderPos) * alpha
                 p.renderPos.x += dx * alpha;
                 p.renderPos.y += dy * alpha;
             }
@@ -614,10 +551,8 @@ export class PhysicsEngine {
               let force = 0;
 
               if (b1.groupId !== b2.groupId) {
-                  // Strong Inter-group repulsion for distinct entities
                   force = ((GROUP_REPULSION_RADIUS - dist) / GROUP_REPULSION_RADIUS) * GROUP_FORCE;
               } else if (dist < SELF_REPULSION_RADIUS) {
-                  // Intra-group spacing
                   force = ((SELF_REPULSION_RADIUS - dist) / SELF_REPULSION_RADIUS) * SELF_FORCE;
               }
 
@@ -683,12 +618,11 @@ export class PhysicsEngine {
     avgVx /= (pCount || 1);
     avgVy /= (pCount || 1);
 
-    // FLUID SIMULATION CONSTANTS
     const FLUID_DENSITY = 0.04; 
     const PARTICLE_VOLUME = 30.0;
     const BASE_DRAG = 0.05;
 
-    // Synchronize phases before force calculation
+    // 1. UPDATE PHASES with Neighbor Synchronization
     this.updatePhases(bot, time, dt);
 
     for (let i = 0; i < pCount; i++) {
@@ -696,32 +630,24 @@ export class PhysicsEngine {
         
         bot.energy -= PARTICLE_MAINTENANCE_COST;
         
-        // 1. Gravity (Down)
         const fGravity = p.mass * this.config.gravity;
-
-        // 2. Buoyancy (Up)
-        // Density differential drives upward force.
         const fBuoyancy = -1.0 * FLUID_DENSITY * PARTICLE_VOLUME * this.config.gravity;
 
-        // 3. Fluid Drag (Viscous Resistance)
         const vx = (p.pos.x - p.oldPos.x); 
         const vy = (p.pos.y - p.oldPos.y);
 
-        // Charge affects local viscosity/interaction
         const viscosityMod = 1.0 + (p.charge * 5.0);
         const dragFactor = BASE_DRAG * viscosityMod;
 
         const fDragX = -vx * dragFactor;
         const fDragY = -vy * dragFactor;
 
-        // Apply Fluid Forces
         p.force.x = 0; 
         p.force.y = 0; 
 
         p.force.y += fGravity + fBuoyancy + fDragY;
         p.force.x += fDragX;
 
-        // Brownian / Turbulence
         p.force.x += (Math.random() - 0.5) * 0.2;
         p.force.y += (Math.random() - 0.5) * 0.2;
 
@@ -744,15 +670,14 @@ export class PhysicsEngine {
         particles[i].force.y += ciliaForcesY[i];
     }
     
-    // NEW: Apply Velocity Coupling (Internal Viscosity) to drag neighbors
+    // Improved Momentum Transfer
     this.applyInternalViscosity(bot);
 
     this.integrateParticles(bot, dtSq, fluidBaseFriction);
   }
   
-  // Implements velocity coupling to make the body move as a cohesive unit
   private applyInternalViscosity(bot: Xenobot) {
-      const VISCOSITY = 0.4; // How strongly neighbors match speed (0.0 - 1.0)
+      const VISCOSITY = 0.65; 
       
       for (const s of bot.springs) {
           const p1 = bot.particles[s.p1];
@@ -763,12 +688,9 @@ export class PhysicsEngine {
           const vx2 = p2.pos.x - p2.oldPos.x;
           const vy2 = p2.pos.y - p2.oldPos.y;
 
-          // Difference in velocity
           const dvx = vx2 - vx1;
           const dvy = vy2 - vy1;
 
-          // Apply forces to equalise velocity (Action/Reaction)
-          // Note: altering oldPos effectively alters velocity in Verlet integration
           const transferX = dvx * VISCOSITY * 0.5;
           const transferY = dvy * VISCOSITY * 0.5;
           
@@ -789,20 +711,16 @@ export class PhysicsEngine {
     const energyGained = this.checkFoodConsumption(bot);
     if (energyGained > 0) absorptionEvent += 2.0;
 
-    // --- Boundary Stress Logic ---
     const distFromCenter = Math.abs(bot.centerOfMass.x);
-    // Boundary zone starts 500 units before the hard limit
     const boundaryZoneStart = BOUNDARY_LIMIT - 500;
 
     if (distFromCenter > boundaryZoneStart) {
         const penetration = distFromCenter - boundaryZoneStart;
-        const stressFactor = penetration / 500; // 0.0 to 1.0+
+        const stressFactor = penetration / 500; 
         
-        // Exponential energy cost for staying near edge
         const stressCost = 1.0 + (stressFactor * stressFactor) * 5.0;
         bot.energy -= stressCost;
 
-        // Repulsive force pushing back towards center
         const pushDir = -Math.sign(bot.centerOfMass.x);
         const pushForce = Math.min(4.0, stressFactor * 2.0);
         
@@ -811,7 +729,6 @@ export class PhysicsEngine {
     }
 
     if (distFromCenter > BOUNDARY_LIMIT) {
-        // Hard clamp backup (existing logic)
         const pushDir = -Math.sign(bot.centerOfMass.x);
         this.distributeForce(bot, pushDir * 2.0, 0);
     }
@@ -880,7 +797,6 @@ export class PhysicsEngine {
       return energyGained;
   }
 
-  // New Kuramoto-style Phase Synchronization logic
   private updatePhases(bot: Xenobot, time: number, dt: number) {
       const memory = bot.genome.bioelectricMemory || 0.5;
       const baseFreq = 3.0 + (memory * 2.0);
@@ -903,16 +819,14 @@ export class PhysicsEngine {
            const wrappedDiff = Math.atan2(Math.sin(phaseDiff), Math.cos(phaseDiff));
            
            const entrainment = 2.0 * memory; 
-           // Intrinsic frequency (omega) matches the wave speed
            const omega = -baseFreq * Math.PI * 2;
            
-           // Kuramoto: d(theta)/dt = omega + K * sin(target - current)
            p.phase += (omega + wrappedDiff * entrainment) * dt;
       }
 
-      // 2. Neighbor Phase Synchronization (Local Cohesion)
-      // This diffuses the phase values through the bot body, smoothing out the wave
-      const syncStrength = (this.config.syncRate || 0.5) * 8.0; 
+      // 2. Strong Neighbor Phase Coupling (Kuramoto Synchronization)
+      // This forces neighbors to synchronize their beat, creating unified waves
+      const syncStrength = (this.config.syncRate || 0.5) * 12.0; // Increased strength
       
       for (const s of bot.springs) {
           const p1 = bot.particles[s.p1];
@@ -921,6 +835,7 @@ export class PhysicsEngine {
           const diff = p2.phase - p1.phase;
           const wDiff = Math.atan2(Math.sin(diff), Math.cos(diff));
           
+          // Apply strong coupling force
           const adjust = wDiff * syncStrength * dt;
           
           p1.phase += adjust;
@@ -933,17 +848,15 @@ export class PhysicsEngine {
       const hx = Math.cos(bot.heading);
       const hy = Math.sin(bot.heading);
 
-      // Use the synchronized intrinsic phase for smooth, unified beating
       const beat = Math.sin(p.phase);
       
       const thrustMag = beat > 0 
           ? CILIA_FORCE * 2.0 * beat 
-          : CILIA_FORCE * 0.2 * beat; // Reduced drag on recovery stroke
+          : CILIA_FORCE * 0.2 * beat;
 
       let cx = thrustMag * hx;
       let cy = thrustMag * hy;
       
-      // Cohesion: Align with group velocity strongly
       const pVx = p.pos.x - p.oldPos.x;
       const pVy = p.pos.y - p.oldPos.y;
       const cohesionStrength = 8.0 * memory; 
@@ -960,37 +873,27 @@ export class PhysicsEngine {
       return { cx, cy };
   }
   
-  // Renamed from synchronizeCilia to reflect its purpose (Force Smoothing)
   private smoothCiliaForces(bot: Xenobot, forcesX: Float32Array, forcesY: Float32Array) {
       const springs = bot.springs;
-      // Laplacian Smoothing factor for neighbor force alignment
       const syncStrength = this.config.syncRate || 0.5;
       
       for (const s of springs) {
           const i1 = s.p1;
           const i2 = s.p2;
 
-          // Get current forces
           const fx1 = forcesX[i1];
           const fy1 = forcesY[i1];
           const fx2 = forcesX[i2];
           const fy2 = forcesY[i2];
 
-          // Calculate average force vector between neighbors
           const avgX = (fx1 + fx2) * 0.5;
           const avgY = (fy1 + fy2) * 0.5;
 
-          // Blend towards average to reduce local jitter
           forcesX[i1] += (avgX - fx1) * syncStrength;
           forcesY[i1] += (avgY - fy1) * syncStrength;
           forcesX[i2] += (avgX - fx2) * syncStrength;
           forcesY[i2] += (avgY - fy2) * syncStrength;
       }
-  }
-
-  private synchronizeCilia(bot: Xenobot, forcesX: Float32Array, forcesY: Float32Array) {
-      // Deprecated in favor of smoothCiliaForces, kept as alias if needed or remove
-      this.smoothCiliaForces(bot, forcesX, forcesY);
   }
 
   private updateInternalStructure(bot: Xenobot, time: number): number {
@@ -1027,22 +930,30 @@ export class PhysicsEngine {
           if (distSq < 0.0001) continue;
           const dist = Math.sqrt(distSq);
           
-          // --- NEW HARD CONSTRAINT to prevent visual artifacting ---
-          // Prevent spring from stretching beyond 3.5x its rest length
-          const hardLimit = s.restLength * 3.5;
-          if (dist > hardLimit) {
-             const scale = hardLimit / dist;
-             const centerX = (p1.pos.x + p2.pos.x) * 0.5;
-             const centerY = (p1.pos.y + p2.pos.y) * 0.5;
-             const halfDx = dx * 0.5 * scale;
-             const halfDy = dy * 0.5 * scale;
+          // --- HARD DISTANCE CONSTRAINT ---
+          const MAX_STRETCH = 3.0; // Restrict excessive stretching
+          const maxDist = s.restLength * MAX_STRETCH;
+          
+          if (dist > maxDist) {
+             const diff = dist - maxDist;
+             const correctionPercent = diff / dist / 2.0;
+             const offX = dx * correctionPercent;
+             const offY = dy * correctionPercent;
              
-             p1.pos.x = centerX - halfDx;
-             p1.pos.y = centerY - halfDy;
-             p2.pos.x = centerX + halfDx;
-             p2.pos.y = centerY + halfDy;
+             // Move particles back to limit
+             p1.pos.x += offX;
+             p1.pos.y += offY;
+             p2.pos.x -= offX;
+             p2.pos.y -= offY;
+             
+             // CRITICAL: Adjust oldPos to kill the velocity component that caused the stretch
+             // and prevent "exploding" or "bouncing" behavior.
+             p1.oldPos.x += offX;
+             p1.oldPos.y += offY;
+             p2.oldPos.x -= offX;
+             p2.oldPos.y -= offY;
           }
-          // --------------------------------------------------------
+          // --------------------------------
 
           let targetLen = s.currentRestLength;
           if (s.isMuscle) {
